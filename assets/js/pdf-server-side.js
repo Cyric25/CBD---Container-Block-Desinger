@@ -2854,13 +2854,21 @@
      * Download PDF file
      */
     function downloadPDF(url, filename) {
+        // Fehlermeldung #7309 (iPad, Safari): Auf iOS/iPadOS gibt es KEINEN
+        // automatischen Versuch mehr. Der frueher gesetzte target="_blank"
+        // oeffnete - sofern Safari das Pop-up ohne frische Nutzeraktion
+        // ueberhaupt zuliess - das PDF nur in einem neuen Tab zur Ansicht;
+        // gespeichert war damit nichts, und der Weg von dort in die Dateien-
+        // App ist fuer Schueler nicht auffindbar. Auf iOS fuehrt allein die
+        // Schaltflaeche im Overlay zum Ziel (Teilen-Menue, siehe
+        // bereiteTeilenVor()).
+        if (isIOS) {
+            return;
+        }
+
         var link = document.createElement('a');
         link.href = gleicheSchemaAn(url);
         link.download = filename;
-
-        if (isIOS) {
-            link.target = '_blank';
-        }
 
         document.body.appendChild(link);
         link.click();
@@ -2920,7 +2928,7 @@
                 .css({ margin: '0 0 15px 0', 'font-size': '18px', color: colorTextPrimary })
                 .appendTo($kasten);
 
-            $('<a class="cbd-pdf-speichern"></a>')
+            var $speichern = $('<a class="cbd-pdf-speichern"></a>')
                 .attr({ href: ziel, download: filename })
                 .text('PDF speichern')
                 .css({
@@ -2941,9 +2949,16 @@
                 })
                 .appendTo($kasten);
 
+            if (isIOS) {
+                bereiteTeilenVor($speichern, ziel, filename);
+            }
+
             $('<p></p>')
-                .text('Der Download startet normalerweise von selbst. '
-                    + 'Passiert nichts, hier tippen.')
+                .text(isIOS
+                    ? 'Auf „PDF speichern“ tippen und im Menü '
+                        + '„In Dateien sichern“ wählen.'
+                    : 'Der Download startet normalerweise von selbst. '
+                        + 'Passiert nichts, hier tippen.')
                 .css({ margin: '0 0 14px 0', color: colorTextMuted, 'font-size': '13px' })
                 .appendTo($kasten);
 
@@ -2976,6 +2991,70 @@
             console.warn('[CBD PDF] Download-Schaltflaeche konnte nicht aufgebaut werden:', e);
             $overlay.remove();
         }
+    }
+
+    /**
+     * Fehlermeldung #7309 (iPad, Safari): "PDF speichern" oeffnet auf
+     * iOS/iPadOS das Teilen-Menue mit der fertigen Datei - dort stehen
+     * "In Dateien sichern", "Drucken" und die Apps zur Auswahl. Das ist der
+     * auf diesen Geraeten uebliche und verlaessliche Speicherweg; ein
+     * <a download> landet dort bestenfalls unbemerkt in der Download-Liste
+     * von Safari.
+     *
+     * Die Datei wird SOFORT vorgeladen, nicht erst beim Tippen:
+     * navigator.share() verlangt eine frische Nutzeraktion, und die waere
+     * nach einem erst im Klick gestarteten fetch() auf Safari nicht mehr
+     * sicher vorhanden. Im Klick wird deshalb synchron geteilt.
+     *
+     * Rueckfall in jeder Richtung = der unveraenderte Link: Fehlt die
+     * Web-Share-API, ist das Vorladen (noch) nicht fertig oder
+     * fehlgeschlagen, greift der gewoehnliche href/download des Links.
+     * Bewusst NUR `files`, ohne title/text - iOS legte sonst beim Sichern
+     * zusaetzlich eine Textdatei ab.
+     *
+     * @param {jQuery} $link    Die Schaltflaeche "PDF speichern"
+     * @param {string} url      Bereits schema-angeglichene Adresse
+     * @param {string} filename Dateiname
+     */
+    function bereiteTeilenVor($link, url, filename) {
+        if (!navigator.share || !navigator.canShare ||
+            typeof File !== 'function' || typeof window.fetch !== 'function') {
+            return;
+        }
+
+        var datei = null;
+
+        window.fetch(url, { credentials: 'same-origin' })
+            .then(function (antwort) {
+                if (!antwort.ok) {
+                    throw new Error('HTTP ' + antwort.status);
+                }
+                return antwort.blob();
+            })
+            .then(function (blob) {
+                var name = /\.pdf$/i.test(filename) ? filename : filename + '.pdf';
+                var kandidat = new File([blob], name, { type: 'application/pdf' });
+                if (navigator.canShare({ files: [kandidat] })) {
+                    datei = kandidat;
+                }
+            })
+            .catch(function (e) {
+                console.warn('[CBD PDF] Vorladen fuer das Teilen-Menue fehlgeschlagen, Link bleibt:', e);
+            });
+
+        $link.on('click', function (ereignis) {
+            if (!datei) {
+                return; // gewoehnlicher Link
+            }
+            ereignis.preventDefault();
+            navigator.share({ files: [datei] }).catch(function (e) {
+                if (e && e.name === 'AbortError') {
+                    return; // Nutzer hat das Menue geschlossen
+                }
+                console.warn('[CBD PDF] Teilen fehlgeschlagen, direkter Abruf:', e);
+                window.location.href = url;
+            });
+        });
     }
 
     /**
