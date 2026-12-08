@@ -4518,6 +4518,70 @@ nach `test-board-standard.js` geladen), Gruppe 11 in
 Testinstallation durchgespielt (Striche, „Drehen", Drehpunkt, Ziehen,
 „Duplizieren", Raster). **Abnahme am Smartboard/iPad steht aus.**
 
+### Skalieren der Auswahl über Eck-Anfasser (2026-11-18, Plugin 3.1.151)
+
+Der Auswahlrahmen trägt an seinen vier Ecken **Anfasser** (weiß gefüllte
+Quadrate, nur Auswahl-Ebene, nicht im Drehmodus). Aufsetzen auf einem
+Anfasser und Ziehen skaliert die Auswahl **gleichmäßig** (Seitenverhältnis
+bleibt) um die **gegenüberliegende Ecke** des Vereinigungsrahmens;
+**Strichbreite und Schrift wachsen mit**. Während des Ziehens steht die
+Prozentzahl über dem Rahmen.
+
+- **Modul:** `CBDBoardElemente.skaliereUm(modell, ids, cx, cy, faktor)` –
+  Striche: Punkte und `breite`; Text: Ecke und Schrift (`breite` wie in
+  `skaliere()`, untere Grenze 0,1 → ein Text wird nicht kleiner als rund
+  16 px); Bild: Ecke, `b`, `h`; `winkel` bleibt. Kein neues Feld, Format
+  bleibt `v:1`.
+- **Geste:** eine Spielart des Verschiebens – dasselbe `this._ziehen` mit
+  zusätzlichem Feld `skala {cx, cy, vx, vy, f}`. Undo-Schritt,
+  Momentaufnahme `basis`, Frame-Bündelung, Verwerfen bei Pinch/Stift,
+  Übernehmen beim Aufheben der Auswahl und `_geladeneVornEinfuegen()` gelten
+  dadurch unverändert. Faktor = Projektion des Zeigers auf die Strecke
+  Festpunkt → Startpunkt, 5 % bis 2000 %; Faktor 1 → Undo-Schritt wieder weg.
+- **Treffer:** `_skalierGriff(x, y)` hat in `onPointerDown` Vorrang vor
+  `_imAuswahlRahmen()`. Fangweite `SKALIER_FANG` (10 px) um die Ecke des
+  *gezeichneten* (in die Fläche geklemmten) Rahmens
+  (`_auswahlRahmenSichtbar()`); innerhalb des Rahmens höchstens ein Viertel
+  seiner Breite/Höhe, damit eine kleine Auswahl verschiebbar bleibt.
+- **Folge für die Bedienung:** Ein neues Lasso, das näher als 10 px an einer
+  Ecke einer bestehenden Auswahl beginnt, greift den Anfasser.
+- **Leiste:** steht um `SKALIER_FANG` höher über dem Rahmen
+  (`_auswahlLeisteAusrichten`), `_blocktextVerteilen` rechnet denselben
+  Zuschlag ein.
+
+**Prüfungen:** `tools/test-board-elemente-js.js` Gruppe 14 (16 Prüfungen,
+gesamt 379) und `tools/test-board-skalieren.js` (4 Prüfungen, in der
+Prüfseite nach `test-board-drehen.js` geladen; Prüfseite gesamt 342).
+
+### Text-Werkzeug: Umbruch am Rand, auch rückwirkend (2026-11-18, Plugin 3.1.152)
+
+Das Text-Werkzeug legte jede Eingabe als **eine** Zeile ab (das Eingabefeld
+bricht nur in seiner eigenen Anzeige um); langer Text lief rechts aus der
+Tafel. Alles in `board-mode.js`, Abschnitt „Umbruch am Rand für getippten und
+geladenen Text":
+
+- **Beim Eingeben** (`openTextInput()` → `_neuenTextEinpassen()`): Zeilen
+  über dem rechten Rand des **sichtbaren Ausschnitts** werden auf
+  Rand − 20 px umbrochen; die Zeilenwechsel stehen danach im Text. Bleiben
+  rechts vom Klickpunkt weniger als 8 × Schrift-px (bzw. die Textbreite),
+  rückt der Text entsprechend nach links. Eigene Zeilenwechsel bleiben.
+- **Rückwirkend beim Laden** (`_elementeLesen()` →
+  `_geladeneTexteUmbrechen()`, nach `skaliere()`): unverdrehte Texte, die
+  über den rechten Rand der **Zeichenfläche** ragen, werden auf
+  Flächenbreite − 20 px umbrochen. Lage bleibt; Texte, die näher als
+  8 × Schrift-px am Rand beginnen, und gedrehte Texte bleiben unverändert.
+  Kein Undo-Schritt; gespeichert wird mit dem nächsten Speichern (Schließen
+  der Tafel). **Folge:** Auch ein Text, der erst durch A+, Skalieren oder
+  Verschieben über den Rand geraten ist, wird beim nächsten Öffnen
+  umbrochen. Tafeln, die nur als Bild vorliegen, lassen sich nicht
+  nachträglich umbrechen.
+- **Kern:** `_zeilenUmbrechen(inhalt, x, px, rand, bisher)` – herausgelöst
+  aus `_textErsetzenUmbrechen()` (Regel F12a gilt dort unverändert, R1 nur
+  mit `bisher`). Formatierung (`teile`) bleibt erhalten.
+
+**Prüfungen:** `tools/test-board-textumbruch.js` (4 Prüfungen, nach
+`test-board-skalieren.js` geladen; Prüfseite gesamt 346).
+
 ### Textgröße der Auswahl ändern (Rückmeldung 2026-10-27, Plugin 3.1.144)
 
 Sind Texte im Lasso gewählt, zeigt die Auswahlleiste zwischen

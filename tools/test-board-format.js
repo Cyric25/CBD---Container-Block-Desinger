@@ -1866,7 +1866,9 @@
     /** y, bei dem "Text auf die Tafel" beginnt, wenn über dem Text die Leistenhöhe h frei bleiben soll (Regel aus _blocktextVerteilen). */
     function textBeginnBei(h) {
         var s = B._sichtbarerBereich();
-        return s.y + Math.ceil((h + 12) / (B.zoom || 1)) + 8;
+        // 3.1.151: + SKALIER_FANG - die Leiste steht um die Fangweite der
+        // Eck-Anfasser höher über dem Rahmen
+        return s.y + Math.ceil((h + 12 + (B.SKALIER_FANG || 0)) / (B.zoom || 1)) + 8;
     }
 
     /** Liegt die sichtbare Leiste ganz über dem Auswahlrahmen? Meldung in f. */

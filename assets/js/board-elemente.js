@@ -626,6 +626,54 @@
     }
 
     /**
+     * Neues Modell, in dem die Elemente mit diesen IDs um den Festpunkt
+     * (cx, cy) mit `faktor` gleichmaessig vergroessert bzw. verkleinert sind
+     * (Lasso-Skalieren 3.1.151, Anfasser an den Ecken des Auswahlrahmens).
+     * Striche: jeder Punkt wird gestreckt, die Strichbreite waechst mit.
+     * Text: linke obere Ecke gestreckt, die SCHRIFT waechst mit dem Faktor
+     * (breite so gesetzt wie in skaliere(), untere Grenze 0.1 - kleiner als
+     * rund 16 px wird ein Text also nicht). Bild: Ecke und b/h gestreckt.
+     * winkel bleibt (gleichmaessiges Strecken vertauscht mit der Drehung).
+     * Strich- und Bildmasse bleiben ueber 0.01, damit das Element nach dem
+     * Runden beim Speichern die Pruefung besteht. Faktor 1, <= 0 oder keine
+     * Zahl -> unveraenderte Liste.
+     */
+    function skaliereUm(modell, ids, cx, cy, faktor) {
+        if (!istZahl(faktor) || faktor <= 0 || faktor === 1 || !istZahl(cx) || !istZahl(cy)) {
+            return kopf(modell, modell.elemente.slice());
+        }
+        var wahl = mengeAus(ids);
+        var f = faktor;
+        var neu = [];
+        for (var i = 0; i < modell.elemente.length; i++) {
+            var e = modell.elemente[i];
+            if (!wahl.hasOwnProperty(e.id)) {
+                neu.push(e);
+                continue;
+            }
+            if (e.typ === 'strich') {
+                var punkte = [];
+                for (var j = 0; j < e.punkte.length; j++) {
+                    punkte.push([cx + (e.punkte[j][0] - cx) * f, cy + (e.punkte[j][1] - cy) * f]);
+                }
+                neu.push({ id: e.id, typ: 'strich', werkzeug: e.werkzeug, farbe: e.farbe,
+                    breite: Math.max(0.01, e.breite * f), punkte: punkte });
+            } else if (e.typ === 'text') {
+                neu.push(mitWinkel(mitTeile({ id: e.id, typ: 'text', farbe: e.farbe,
+                    breite: Math.max(0.1, ((16 + e.breite * 4) * f - 16) / 4),
+                    text: e.text, x: cx + (e.x - cx) * f, y: cy + (e.y - cy) * f }, e.teile), e.winkel));
+            } else if (e.typ === 'bild') {
+                neu.push(mitWinkel({ id: e.id, typ: 'bild', daten: e.daten,
+                    x: cx + (e.x - cx) * f, y: cy + (e.y - cy) * f,
+                    b: Math.max(0.01, e.b * f), h: Math.max(0.01, e.h * f) }, e.winkel));
+            } else {
+                neu.push(e);
+            }
+        }
+        return kopf(modell, neu);
+    }
+
+    /**
      * Kopien der Elemente mit diesen IDs, um (dx, dy) versetzt, mit neuen
      * IDs aus `neueId()` (Lasso-Duplizieren 3.1.143). Die Kopien kommen in
      * Listenreihenfolge ans ENDE der Liste (also obenauf in ihrer
@@ -1047,6 +1095,7 @@
         waehleImLasso: waehleImLasso,
         verschiebe: verschiebe,
         drehe: drehe,
+        skaliereUm: skaliereUm,
         kopiere: kopiere,
         drehwinkel: drehwinkel,
         naechsteSchrift: naechsteSchrift,

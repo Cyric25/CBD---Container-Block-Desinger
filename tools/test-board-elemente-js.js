@@ -1181,4 +1181,66 @@ console.log('\nGruppe 13: teile (Formatierung)');
 	gleich('13.n10 Ergebnis besteht die Pruefung', r && r.modell.elemente[0].teile, TEILE);
 })();
 
+// =====================================================================
+// Gruppe 14: skaliereUm (Lasso-Skalieren 3.1.151)
+// =====================================================================
+console.log('\nGruppe 14: skaliereUm (3.1.151)');
+(function () {
+	const nah = (a, b) => Math.abs(a - b) < 1e-9;
+	const M = { v: 1, breite: 1200, hoehe: 800, elemente: [
+		{ id: 'e1', typ: 'strich', werkzeug: 'pen', farbe: '#000', breite: 4, punkte: [[100, 100], [200, 150]] },
+		{ id: 'e2', typ: 'text', farbe: '#000', breite: 2, text: 'abc', x: 120, y: 140, winkel: 30,
+			teile: [{ t: 'a', f: 1 }, { t: 'bc' }] },
+		{ id: 'e3', typ: 'bild', daten: 'data:image/png;base64,AAAA', x: 150, y: 160, b: 40, h: 20, winkel: -45 },
+		{ id: 'e4', typ: 'strich', werkzeug: 'highlighter', farbe: '#ff0', breite: 10, punkte: [[0, 0], [10, 10]] }
+	] };
+	const vorher = kopie(M);
+	const m = E.skaliereUm(M, ['e1', 'e2', 'e3'], 100, 100, 2);
+	const s = m.elemente[0], t = m.elemente[1], b = m.elemente[2];
+	gleich('14.1 Strichpunkte um den Festpunkt gestreckt', s.punkte, [[100, 100], [300, 200]]);
+	gleich('14.2 Strichbreite waechst mit', s.breite, 8);
+	gleich('14.3 Text: Ecke gestreckt', [t.x, t.y], [140, 180]);
+	gleich('14.4 Text: Schrift verdoppelt (24 -> 48 px)', E.schriftPx(t.breite), 48);
+	gleich('14.5 Text: winkel und teile bleiben', [t.winkel, t.teile], [30, [{ t: 'a', f: 1 }, { t: 'bc' }]]);
+	gleich('14.6 Bild: Ecke und Masse gestreckt, winkel bleibt', [b.x, b.y, b.b, b.h, b.winkel], [200, 220, 80, 40, -45]);
+	pruefe('14.7 nicht gewaehltes Element ist dieselbe Referenz', m.elemente[3] === M.elemente[3]);
+	gleich('14.8 Eingabe unveraendert', M, vorher);
+	pruefe('14.9 IDs und Reihenfolge bleiben', m.elemente.map(e => e.id).join() === 'e1,e2,e3,e4');
+
+	// Rahmen eines Strichs skaliert exakt mit (Punkte UND Breite): die
+	// gegenueberliegende Ecke bleibt stehen
+	const r0 = E.rahmen(M.elemente[0]);
+	const fest = { x: r0.x, y: r0.y };
+	const m2 = E.skaliereUm(M, ['e1'], fest.x, fest.y, 0.5);
+	const r1 = E.rahmen(m2.elemente[0]);
+	pruefe('14.10 Strichrahmen: Festecke bleibt, Masse halbiert',
+		nah(r1.x, r0.x) && nah(r1.y, r0.y) && nah(r1.b, r0.b / 2) && nah(r1.h, r0.h / 2), JSON.stringify(r1));
+
+	// Hin und zurueck
+	const hin = E.skaliereUm(M, ['e1', 'e3'], 50, 60, 3);
+	const zurueck = E.skaliereUm(hin, ['e1', 'e3'], 50, 60, 1 / 3);
+	pruefe('14.11 Faktor 3 und 1/3 heben sich auf',
+		nah(zurueck.elemente[0].punkte[1][0], 200) && nah(zurueck.elemente[0].breite, 4) &&
+		nah(zurueck.elemente[2].b, 40) && nah(zurueck.elemente[2].x, 150));
+
+	// Sonderfaelle
+	const gleichF = E.skaliereUm(M, ['e1'], 0, 0, 1);
+	pruefe('14.12 Faktor 1: dieselben Elemente, neue Liste',
+		gleichF.elemente !== M.elemente && gleichF.elemente[0] === M.elemente[0]);
+	pruefe('14.13 Faktor 0, negativ, keine Zahl: unveraendert',
+		E.skaliereUm(M, ['e1'], 0, 0, 0).elemente[0] === M.elemente[0] &&
+		E.skaliereUm(M, ['e1'], 0, 0, -2).elemente[0] === M.elemente[0] &&
+		E.skaliereUm(M, ['e1'], 0, 0, NaN).elemente[0] === M.elemente[0] &&
+		E.skaliereUm(M, ['e1'], 0, 0, 'x').elemente[0] === M.elemente[0]);
+	const klein = E.skaliereUm(M, ['e1', 'e2', 'e3'], 0, 0, 0.0001);
+	pruefe('14.14 sehr klein: Breiten und Masse bleiben > 0',
+		klein.elemente[0].breite >= 0.01 && klein.elemente[1].breite >= 0.1 &&
+		klein.elemente[2].b >= 0.01 && klein.elemente[2].h >= 0.01);
+	const rund = E.deserialisiere(E.serialisiere(klein));
+	gleich('14.15 sehr klein: besteht Speichern und Pruefen (nichts verworfen)',
+		rund && [rund.verworfen, rund.modell.elemente.length], [0, 4]);
+	const gross = E.deserialisiere(E.serialisiere(m));
+	gleich('14.16 skaliertes Modell ueberlebt Speichern und Laden', gross && gross.modell.elemente, m.elemente);
+})();
+
 ende();

@@ -184,7 +184,10 @@
         if (!box) { f.push('kein Rahmen auf der Auswahl-Ebene'); return; }
         if (!u) { f.push('keine Vereinigung'); return; }
         // Zuschlag 8 px (+/- Linienbreite und Kantenglättung): 5..12 px außen
-        var links = u.x - box.x, oben = u.y - box.y, rechts = box.r - u.r, unten = box.u - u.u;
+        // 3.1.151: Die Eck-Anfasser (halbe Kante SKALIER_GRIFF + 1 px Linie)
+        // ragen über den Rahmen hinaus und vergrößern die Pixel-Box
+        var g = (B.SKALIER_GRIFF || 0) + (B.SKALIER_GRIFF ? 1 : 0);
+        var links = u.x - box.x - g, oben = u.y - box.y - g, rechts = box.r - u.r - g, unten = box.u - u.u - g;
         [['links', links], ['oben', oben], ['rechts', rechts], ['unten', unten]].forEach(function(s) {
             if (s[1] < 5 || s[1] > 12) f.push('Rahmenabstand ' + s[0] + ' ' + s[1].toFixed(1) + ' px (erwartet ~8)');
         });

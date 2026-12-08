@@ -2118,6 +2118,9 @@
                     points: [{x: canvasX, y: canvasY}]
                 });
                 if (!element) return;
+                // 3.1.152: lange Eingaben am rechten Rand des sichtbaren
+                // Ausschnitts umbrechen statt als eine Zeile hinauslaufen
+                element = self._neuenTextEinpassen(element);
                 self.merkeZustand();
                 self.modell.elemente.push(element);
                 self.zeichneModell();
@@ -2299,6 +2302,10 @@
             if (this.currentTool === 'lasso') {
                 if (this._drehen) {
                     this._drehenAufsetzen(this.lastX, this.lastY);
+                } else if (this._skalierGriff(this.lastX, this.lastY)) {
+                    // 3.1.151: Anfasser an einer Ecke des Auswahlrahmens -
+                    // Skalieren statt Verschieben (Vorrang vor dem Rahmen)
+                    this._ziehenBeginnen(this.lastX, this.lastY, this._skalierGriff(this.lastX, this.lastY));
                 } else if (this._imAuswahlRahmen(this.lastX, this.lastY)) {
                     this._ziehenBeginnen(this.lastX, this.lastY);
                 } else {
@@ -3563,14 +3570,76 @@
             return !!r && x >= r.x && x <= r.x + r.b && y >= r.y && y <= r.y + r.h;
         },
 
-        /** Verschieben an (x, y) beginnen: Undo-Schritt, Momentaufnahme, Leiste weg. */
-        _ziehenBeginnen: function(x, y) {
+        // ---------------------------------------------
+        // Skalieren der Auswahl (3.1.151)
+        // ---------------------------------------------
+        //
+        // Der Auswahlrahmen trägt an seinen vier Ecken Anfasser (kleine
+        // Quadrate, _auswahlZeichnen). Ein Zeiger, der mit dem Lasso-Werkzeug
+        // auf einem Anfasser aufsetzt, skaliert die Auswahl gleichmäßig
+        // (Seitenverhältnis bleibt) um die GEGENÜBERLIEGENDE Ecke des
+        // Vereinigungsrahmens; Strichbreite und Schrift wachsen mit
+        // (CBDBoardElemente.skaliereUm). Das Skalieren ist eine Spielart des
+        // Verschiebens: dasselbe this._ziehen mit zusätzlichem Feld skala
+        // {cx, cy, vx, vy, f} - damit gelten Undo-Schritt, Momentaufnahme,
+        // Frame-Bündelung, Verwerfen (Pinch, Stift übernimmt), Übernehmen
+        // beim Aufheben der Auswahl und _geladeneVornEinfuegen() unverändert.
+        // Faktor = Projektion des Zeigers auf die Strecke Festpunkt ->
+        // Startpunkt, begrenzt auf 5 % bis 2000 %. Faktor 1 -> Undo-Schritt
+        // wieder weg. Während des Skalierens zeigt die Auswahl-Ebene die
+        // Prozentzahl. Nicht im Drehmodus.
+
+        /** Halbe Kantenlänge der gezeichneten Anfasser bzw. Fangweite (CSS-px). */
+        SKALIER_GRIFF: 5,
+        SKALIER_FANG: 10,
+
+        /**
+         * Anfasser unter (x, y)? Liefert den Festpunkt {cx, cy} (die
+         * gegenüberliegende Ecke des Vereinigungsrahmens OHNE die 8 px Rand)
+         * oder null. Gefangen wird im Quadrat ±SKALIER_FANG um die Ecke des
+         * gezeichneten Rahmens; INNERHALB des Rahmens aber höchstens bis zu
+         * einem Viertel seiner Breite/Höhe, damit eine kleine Auswahl in der
+         * Mitte greifbar (verschiebbar) bleibt.
+         */
+        _skalierGriff: function(x, y) {
+            if (this._drehen) return null;
+            var r = this.auswahlRahmen();
+            // Anfasser sitzen am GEZEICHNETEN (in die Fläche geklemmten)
+            // Rahmen, der Festpunkt bleibt die echte Gegenecke
+            var s = this._auswahlRahmenSichtbar(r);
+            if (!s) return null;
+            var fang = this.SKALIER_FANG, rand = 8;
+            var innen = x >= s.x && x <= s.x + s.b && y >= s.y && y <= s.y + s.h;
+            for (var i = 0; i < 4; i++) {
+                var rechts = i === 1 || i === 2, unten = i >= 2;
+                var ex = rechts ? s.x + s.b : s.x;
+                var ey = unten ? s.y + s.h : s.y;
+                var dx = Math.abs(x - ex), dy = Math.abs(y - ey);
+                if (dx > fang || dy > fang) continue;
+                if (innen && (dx > s.b / 4 || dy > s.h / 4)) continue;
+                return {
+                    cx: rechts ? r.x + rand : r.x + r.b - rand,
+                    cy: unten ? r.y + rand : r.y + r.h - rand
+                };
+            }
+            return null;
+        },
+
+        /**
+         * Verschieben an (x, y) beginnen: Undo-Schritt, Momentaufnahme, Leiste
+         * weg. Mit griff ({cx, cy} aus _skalierGriff) stattdessen Skalieren
+         * um diesen Festpunkt (3.1.151).
+         */
+        _ziehenBeginnen: function(x, y, griff) {
             this.merkeZustand();
             this._ziehen = {
                 x0: x,
                 y0: y,
                 dx: 0,
                 dy: 0,
+                // 3.1.151: nur beim Skalieren - Festpunkt, Strecke Festpunkt ->
+                // Startpunkt und der aktuelle Faktor
+                skala: griff ? { cx: griff.cx, cy: griff.cy, vx: x - griff.cx, vy: y - griff.cy, f: 1 } : null,
                 // Momentaufnahme; wird nie verändert (verschiebe() baut neu),
                 // nur ERSETZT: Jedes asynchrone Einfügen während des Ziehens
                 // (Server-Ladeantwort, Bild-Rückfall) muss auch basis pflegen
@@ -3592,6 +3661,12 @@
             if (!z) return;
             z.dx = x - z.x0;
             z.dy = y - z.y0;
+            if (z.skala) {
+                var s = z.skala;
+                var l2 = s.vx * s.vx + s.vy * s.vy;
+                var f = l2 > 0 ? ((x - s.cx) * s.vx + (y - s.cy) * s.vy) / l2 : 1;
+                s.f = Math.min(20, Math.max(0.05, f));
+            }
             var self = this;
             this._frameVormerken(z, function() {
                 if (self._ziehen === z) self._ziehenAnwenden(z);
@@ -3633,10 +3708,13 @@
         /** Modell = Momentaufnahme + Gesamtverschiebung; neu zeichnen, Rahmen folgt. */
         _ziehenAnwenden: function(z) {
             if (!this.modell) return;
-            var m = elementeModul().verschiebe({
+            var basis = {
                 v: this.modell.v, breite: this.modell.breite, hoehe: this.modell.hoehe,
                 elemente: z.basis
-            }, z.ids, z.dx, z.dy);
+            };
+            var m = z.skala
+                ? elementeModul().skaliereUm(basis, z.ids, z.skala.cx, z.skala.cy, z.skala.f)
+                : elementeModul().verschiebe(basis, z.ids, z.dx, z.dy);
             this.modell.elemente = m.elemente;
             this.zeichneModell();
             this._auswahlZeichnen();
@@ -3657,7 +3735,7 @@
                 this.drawingCanvas.classList.remove('cbd-board-ziehen-aktiv');
             }
             if (!this.modell) return;
-            if (uebernehmen && (z.dx !== 0 || z.dy !== 0)) {
+            if (uebernehmen && (z.skala ? z.skala.f !== 1 : (z.dx !== 0 || z.dy !== 0))) {
                 this._ziehenAnwenden(z);
                 return;
             }
@@ -4242,16 +4320,29 @@
          */
         _textErsetzenUmbrechen: function(inhalt, el) {
             var sichtbar = this._sichtbarerBereich();
-            var rand = sichtbar.x + sichtbar.b;
-            var grenze = rand - 20 - el.x;
-            var px = elementeModul().schriftPx(el.breite);
-            if (!(grenze >= 8 * px)) return inhalt; // R3
-            var modul = blocktextModul();
-            var mass = this._textMass();
             // R1: Zeilen des bisherigen Texts (Präfix: kein Schlüssel wie "__proto__")
             var bisher = Object.create(null);
             var alteZeilen = typeof el.text === 'string' ? el.text.split('\n') : [];
             for (var a = 0; a < alteZeilen.length; a++) bisher['z' + alteZeilen[a]] = true;
+            return this._zeilenUmbrechen(inhalt, el.x, elementeModul().schriftPx(el.breite),
+                sichtbar.x + sichtbar.b, bisher);
+        },
+
+        /**
+         * Kern des Umbruchs (R2 und R3 aus _textErsetzenUmbrechen; R1 nur mit
+         * bisher): Zeilen von inhalt {text, teile}, die ab x in der Schrift px
+         * über rand ragen, auf rand − 20 px umbrechen. bisher: Objekt mit den
+         * Schlüsseln 'z' + Zeile für Zeilen, die unverändert bleiben sollen,
+         * oder null. Liefert DASSELBE inhalt-Objekt, wenn nichts umbrochen
+         * wurde. Seit 3.1.152 auch für getippten Text (_neuenTextEinpassen)
+         * und geladene Texte (_geladeneTexteUmbrechen).
+         */
+        _zeilenUmbrechen: function(inhalt, x, px, rand, bisher) {
+            var grenze = rand - 20 - x;
+            if (!(grenze >= 8 * px)) return inhalt; // R3
+            var modul = blocktextModul();
+            if (!modul) return inhalt;
+            var mass = this._textMass();
             var zeilen = inhalt.text.split('\n');
             var text = '';
             var teile = [];
@@ -4265,8 +4356,8 @@
                     text += '\n';
                     teile.push({ t: '\n' });
                 }
-                var stuecke = (zeile === '' || bisher['z' + zeile] ||        // R1
-                    el.x + textZeilenBreite(zt, px, mass) <= rand)           // R2
+                var stuecke = (zeile === '' || (bisher && bisher['z' + zeile]) || // R1
+                    x + textZeilenBreite(zt, px, mass) <= rand)              // R2
                     ? [] : modul.umbrechenTeile({ text: zeile, teile: zt }, grenze, px, mass);
                 if (stuecke.length < 2) {
                     text += zeile;
@@ -4284,6 +4375,106 @@
                 }
             }
             return umbrochen ? { text: text, teile: teile } : inhalt;
+        },
+
+        // ---------------------------------------------
+        // Umbruch am Rand für getippten und geladenen Text (3.1.152)
+        // ---------------------------------------------
+        //
+        // Das Text-Werkzeug legte bis 3.1.151 jede Eingabe als EINE Zeile ab
+        // (das Eingabefeld bricht nur in seiner eigenen Anzeige um) - langer
+        // Text lief rechts aus der Tafel. Jetzt:
+        //   - Beim Übernehmen der Eingabe (openTextInput/commit ->
+        //     _neuenTextEinpassen): Zeilen, die über den rechten Rand des
+        //     SICHTBAREN Ausschnitts ragen, werden auf Rand − 20 px umbrochen
+        //     (Zeilenwechsel stehen danach im Text, wie bei "Text auf die
+        //     Tafel"). Bleiben rechts vom Klickpunkt weniger als 8 × Schrift-px
+        //     (bzw. die Textbreite, wenn die kleiner ist), rückt der Text so
+        //     weit nach links, dass diese Breite Platz hat.
+        //   - Rückwirkend beim Laden einer gespeicherten Elementliste
+        //     (_elementeLesen -> _geladeneTexteUmbrechen): unverdrehte Texte,
+        //     die über den rechten Rand der ZEICHENFLÄCHE ragen, werden auf
+        //     Flächenbreite − 20 px umbrochen. Die Lage bleibt; ein Text, der
+        //     näher als 8 × Schrift-px am Rand beginnt, bleibt, wie er ist
+        //     (R3). Kein Undo-Schritt (Laden ist keine Nutzeraktion);
+        //     gespeichert wird der Umbruch mit dem nächsten Speichern
+        //     (Schließen der Tafel). Tafeln, die nur als Bild vorliegen
+        //     (alte Stände), lassen sich nicht nachträglich umbrechen.
+        // Gedrehte Texte bleiben immer unverändert.
+
+        /**
+         * Text-Element el an der Stelle x (statt el.x) auf rand umbrechen.
+         * Liefert ein NEUES Element oder - ohne Änderung - el selbst.
+         * Formatierung (teile) bleibt; würde der Text dadurch länger als
+         * 5000 Zeichen oder bekäme er mehr als MAX_TEILE Teile, bleibt er
+         * unverändert.
+         */
+        _textElementUmbrechen: function(el, rand, x) {
+            var E = elementeModul();
+            if (!el || el.typ !== 'text' || el.winkel || typeof el.text !== 'string') return el;
+            var hatTeile = !!(el.teile && el.teile.length);
+            var inhalt = { text: el.text, teile: hatTeile ? el.teile : [{ t: el.text }] };
+            var neu = this._zeilenUmbrechen(inhalt, x, E.schriftPx(el.breite), rand, null);
+            if (neu === inhalt && x === el.x) return el;
+            if (neu.text.length > 5000) return el;
+            var k = { id: el.id, typ: 'text', farbe: el.farbe, breite: el.breite, text: neu.text, x: x, y: el.y };
+            if (hatTeile) {
+                var teile = E.teileZusammenlegen(neu.teile);
+                if (teile.length > E.MAX_TEILE) return el;
+                if (teile.length) k.teile = teile;
+            }
+            return k;
+        },
+
+        /** Breiteste Zeile eines Text-Elements in px (je Teil in seiner Schrift gemessen). */
+        _textBreite: function(el) {
+            var zeilen = elementeModul().zeilenTeile(el);
+            var px = elementeModul().schriftPx(el.breite);
+            var mass = this._textMass();
+            var breit = 0;
+            for (var i = 0; i < zeilen.length; i++) {
+                breit = Math.max(breit, textZeilenBreite(zeilen[i], px, mass));
+            }
+            return breit;
+        },
+
+        /**
+         * Frisch getipptes Text-Element in den sichtbaren Ausschnitt
+         * einpassen (Regeln im Abschnittskommentar oben). Liefert das
+         * Element, das abgelegt wird.
+         */
+        _neuenTextEinpassen: function(el) {
+            var s = this._sichtbarerBereich();
+            if (!el || !(s.b > 0)) return el;
+            var rand = s.x + s.b;
+            var breit = this._textBreite(el);
+            if (el.x + breit <= rand) return el;
+            var x = el.x;
+            var bedarf = Math.min(breit, 8 * elementeModul().schriftPx(el.breite));
+            if (rand - 20 - x < bedarf) {
+                x = Math.min(x, Math.max(s.x + 10, rand - 20 - bedarf));
+            }
+            return this._textElementUmbrechen(el, rand, x);
+        },
+
+        /**
+         * Rückwirkender Umbruch für ein geladenes Modell: neue Elementliste,
+         * in der unverdrehte Texte, die über den rechten Rand der Fläche
+         * ragen, umbrochen sind (übrige Elemente dieselben Objekte). Ohne
+         * Zeichenebene (keine genaue Messung) bleibt alles unverändert.
+         */
+        _geladeneTexteUmbrechen: function(modell) {
+            if (!modell || !this._textMass() || !blocktextModul()) return modell;
+            var rand = modell.breite;
+            var self = this;
+            var geaendert = false;
+            var liste = modell.elemente.map(function(el) {
+                if (el.typ !== 'text' || el.winkel || !(el.x < rand)) return el;
+                var neu = self._textElementUmbrechen(el, rand, el.x);
+                if (neu !== el) geaendert = true;
+                return neu;
+            });
+            return geaendert ? { v: modell.v, breite: modell.breite, hoehe: modell.hoehe, elemente: liste } : modell;
         },
 
         /**
@@ -4388,6 +4579,57 @@
             return { x: minX - rand, y: minY - rand, b: (maxX - minX) + 2 * rand, h: (maxY - minY) + 2 * rand };
         },
 
+        /**
+         * Auswahlrahmen, in die Zeichenfläche geklemmt ({x, y, b, h}) - so
+         * wird er gezeichnet, und dort sitzen die Anfasser; damit bleibt er
+         * auch bei einem flächenfüllenden Bild-Element (alte Tafel) sichtbar
+         * und greifbar. null ohne Rahmen bzw. wenn nichts davon in der
+         * Fläche liegt.
+         */
+        _auswahlRahmenSichtbar: function(rahmen) {
+            if (!rahmen) return null;
+            var bw = this.cssWidth || 0, bh = this.cssHeight || 0;
+            var x0 = Math.max(rahmen.x, 1), y0 = Math.max(rahmen.y, 1);
+            var x1 = bw ? Math.min(rahmen.x + rahmen.b, bw - 1) : rahmen.x + rahmen.b;
+            var y1 = bh ? Math.min(rahmen.y + rahmen.h, bh - 1) : rahmen.y + rahmen.h;
+            return (x1 > x0 && y1 > y0) ? { x: x0, y: y0, b: x1 - x0, h: y1 - y0 } : null;
+        },
+
+        /**
+         * Anfasser an den vier Ecken des Auswahlrahmens (weiß gefüllte
+         * Quadrate in der Akzentfarbe) und - während des Skalierens - die
+         * Prozentzahl über dem Rahmen (3.1.151). Nur Auswahl-Ebene, nie im PNG.
+         */
+        _skalierGriffeZeichnen: function(c, rahmen) {
+            var g = this.SKALIER_GRIFF;
+            c.setLineDash([]);
+            c.lineWidth = 2;
+            c.fillStyle = '#ffffff';
+            for (var i = 0; i < 4; i++) {
+                var ex = (i === 1 || i === 2) ? rahmen.x + rahmen.b : rahmen.x;
+                var ey = i >= 2 ? rahmen.y + rahmen.h : rahmen.y;
+                c.beginPath();
+                c.rect(ex - g, ey - g, 2 * g, 2 * g);
+                c.fill();
+                c.stroke();
+            }
+            var z = this._ziehen;
+            if (!z || !z.skala) return;
+            var text = Math.round(z.skala.f * 100) + ' %';
+            var tx = rahmen.x + rahmen.b / 2;
+            var ty = rahmen.y - 14;
+            if (ty < 12) ty = rahmen.y + rahmen.h + 14;
+            c.font = 'bold 15px sans-serif';
+            c.textAlign = 'center';
+            c.textBaseline = 'middle';
+            c.lineJoin = 'round';
+            c.lineWidth = 4;
+            c.strokeStyle = '#ffffff';
+            c.strokeText(text, tx, ty);
+            c.fillStyle = this._auswahlFarbe();
+            c.fillText(text, tx, ty);
+        },
+
         /** Akzentfarbe (--color-ui-surface des Themes, Rückfall #e24614). */
         _auswahlFarbe: function() {
             if (this._auswahlFarbeWert) return this._auswahlFarbeWert;
@@ -4432,15 +4674,17 @@
                         // In die Fläche geklemmt, damit der Rahmen auch bei
                         // einem flächenfüllenden Bild-Element (alte Tafel)
                         // sichtbar bleibt
-                        var bw = this.cssWidth || 0, bh = this.cssHeight || 0;
-                        var x0 = Math.max(rahmen.x, 1), y0 = Math.max(rahmen.y, 1);
-                        var x1 = bw ? Math.min(rahmen.x + rahmen.b, bw - 1) : rahmen.x + rahmen.b;
-                        var y1 = bh ? Math.min(rahmen.y + rahmen.h, bh - 1) : rahmen.y + rahmen.h;
-                        if (x1 > x0 && y1 > y0) {
-                            c.rect(x0, y0, x1 - x0, y1 - y0);
+                        var sicht = this._auswahlRahmenSichtbar(rahmen);
+                        if (sicht) {
+                            c.rect(sicht.x, sicht.y, sicht.b, sicht.h);
                         }
                     }
                     c.stroke();
+                    // 3.1.151: Anfasser zum Skalieren an den vier Ecken
+                    // (nicht im Drehmodus), beim Skalieren die Prozentzahl
+                    if (sicht && !this._drehen) {
+                        this._skalierGriffeZeichnen(c, sicht);
+                    }
                     c.restore();
                 }
                 this._drehenZeichnen(c); // 3.1.143
@@ -4515,7 +4759,9 @@
             // Leiste in eine zweite Zeile um (flex-wrap, board-mode.css),
             // statt rechts über den Rand zu ragen (schmale Anzeigen, iPad hoch)
             leiste.style.maxWidth = this._auswahlLeisteMaxBreite(bR - bL) + 'px';
-            var lb = leiste.offsetWidth, lh = leiste.offsetHeight, abstand = 6;
+            // 3.1.151: Abstand so, dass die Leiste die Eck-Anfasser samt
+            // ihrer Fangweite frei lässt
+            var lb = leiste.offsetWidth, lh = leiste.offsetHeight, abstand = 6 + this.SKALIER_FANG;
             var top = oben - abstand - lh;
             if (top < bO + 4) {
                 top = unten + abstand;
@@ -5032,8 +5278,10 @@
             if (!E || typeof text !== 'string' || text === '') return null;
             var geprueft = E.deserialisiere(text);
             if (!geprueft || geprueft.verworfen > 0 || !geprueft.modell.elemente.length) return null;
-            return E.skaliere(geprueft.modell, this.cssWidth || geprueft.modell.breite,
-                this.cssHeight || geprueft.modell.hoehe);
+            // 3.1.152: Texte, die rechts aus der Fläche laufen, rückwirkend
+            // umbrechen (nach dem Strecken, also in den Maßen dieser Fläche)
+            return this._geladeneTexteUmbrechen(E.skaliere(geprueft.modell, this.cssWidth || geprueft.modell.breite,
+                this.cssHeight || geprueft.modell.hoehe));
         },
 
         /**
@@ -6495,9 +6743,11 @@
             // Verteilen mit Platz für die Leiste in ihrer Höhe mit oder ohne
             // Knopf. Leistenhöhe + 10 px (+ 2 px Spiel) in Overlay-px, durch
             // den Zoom in Modell-px; dazu der 8-px-Rand des Auswahlrahmens.
+            // 3.1.151: plus SKALIER_FANG - um so viel steht die Leiste höher
+            // über dem Rahmen (_auswahlLeisteAusrichten, Eck-Anfasser).
             // Steht der freie Bereich ohnehin tiefer, bleibt er, wie er ist.
             function mitPlatzFuerLeiste(mitEinText) {
-                var oben = sichtbar.y + Math.ceil((self._auswahlLeisteHoeheText(mitEinText) + 12) / (self.zoom || 1)) + 8;
+                var oben = sichtbar.y + Math.ceil((self._auswahlLeisteHoeheText(mitEinText) + 12 + self.SKALIER_FANG) / (self.zoom || 1)) + 8;
                 if (flaeche.y >= oben) return schlicht();
                 return modul.verteile(absaetze, { x: flaeche.x, y: oben, b: flaeche.b,
                     h: Math.max(0, flaeche.y + flaeche.h - oben) }, mass, optionen);
